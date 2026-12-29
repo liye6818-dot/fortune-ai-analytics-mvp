@@ -1,6 +1,6 @@
-const CACHE_NAME = "fortune-current-pwa-20260902-v18-multi-win-settlement";
+const CACHE_NAME = "fortune-current-pwa-20261229-v19-hk-draw";
 const APP_SHELL = [
-  "./", "./index.html", "./styles.css", "./config.js", "./app.js", "./pwa.js",
+  "./", "./index.html", "./styles.css", "./config.js?v=20261229_hk2", "./app.js?v=20261229_hk2", "./pwa.js",
   "./manifest.json", "./offline.html", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/maskable-512.png"
 ];

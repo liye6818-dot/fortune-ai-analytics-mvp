@@ -3193,10 +3193,18 @@ async function fetchLatestDraw() {
     const period = payload.issueCode || payload.expect || payload.issue || payload.period || payload.openExpect || payload.qihao || payload.term || payload.no || payload.number || "";
     const nums = extractDrawNumbers(payload.openCode || payload.open_code || payload.code || payload.numbers || payload.result || payload.opencode || payload.openNumber || payload.open_number);
     if (nums.length !== 7) throw new Error("draw-data-invalid");
+    if (region === "香港") {
+      const age = Date.now() - Date.parse(payload.openTime + "T00:00:00+08:00");
+      if (!/^20[0-9]{5}$/.test(period) || !Number.isFinite(age) || age < 0 || age > 8 * 86400000 || new Set(nums).size !== 7) {
+        throw new Error("hk-result-unverified");
+      }
+    }
+    if ($("drawRegion").value !== region) return;
     $("drawPeriod").value = String(period || "").trim();
     $("drawNumbers").value = nums.map(pad).join(" ");
     const special = numberMeta(nums[6]);
     $("drawSummary").textContent = `已拉取${region}${period ? ` ${period}` : ""}：${nums.map(pad).join(" ")}，特码 ${special.label} ${special.zodiac} ${special.color}`;
+    if (region === "香港") $("drawSummary").textContent += " ｜ 开奖日期 " + payload.openTime + " · " + payload.source;
   } catch {
     $("drawSummary").textContent = `${region}开奖接口读取失败，请稍后再试或手动输入开奖号码`;
   }
