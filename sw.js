@@ -1,6 +1,6 @@
-const CACHE_NAME = "fortune-current-pwa-20261229-v21-groups";
+const CACHE_NAME = "fortune-current-pwa-20261229-v22-fortune";
 const APP_SHELL = [
-  "./", "./index.html", "./styles.css?v=20261229_groups2", "./config.js?v=20261229_hk2", "./app.js?v=20261229_groups2", "./pwa.js",
+  "./", "./index.html", "./styles.css?v=20261229_groups2", "./config.js?v=20261229_hk2", "./app.js?v=20261229_fortune", "./pwa.js",
   "./manifest.json", "./offline.html", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/maskable-512.png"
 ];
@@ -17,7 +17,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+  if (event.request.method !== "GET" || event.request.destination === "video" || event.request.headers.has("range")) return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.includes("/api/")) return;
   if (event.request.mode === "navigate") {

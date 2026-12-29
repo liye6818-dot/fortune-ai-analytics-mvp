@@ -4234,18 +4234,24 @@ function closeCustomerDialog() {
 }
 
 function closeMobilePanels() {
+  $("drawBlessingVideo")?.pause();
   document.body.classList.remove("mobile-panel-active", "mobile-risk-mode", "mobile-settlement-mode");
   document.querySelectorAll(".mobile-panel-open").forEach((node) => {
     node.classList.remove("mobile-panel-open");
   });
 }
 
-function playDrawBlessingOnce() {
+function playDrawBlessingOnce(withSound = false) {
   const video = $("drawBlessingVideo");
   if (!video) return;
-  video.muted = true;
+  video.muted = !withSound;
   video.currentTime = 0;
-  video.play().catch(() => {});
+  video.play().catch(error => {
+    if (withSound && error.name === "NotAllowedError") {
+      video.muted = true;
+      video.play().catch(() => {});
+    }
+  });
 }
 
 function openMobilePanel(name) {
@@ -4270,7 +4276,7 @@ function openMobilePanel(name) {
   if (!target) return;
   document.body.classList.add("mobile-panel-active");
   target.classList.add("mobile-panel-open");
-  if (name === "draw") playDrawBlessingOnce();
+  if (name === "draw") playDrawBlessingOnce(true);
 }
 
 window.FortuneApp = {
