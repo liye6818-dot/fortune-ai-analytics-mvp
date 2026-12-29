@@ -974,7 +974,7 @@ label {
 .customer-settlement-sheet > summary b { font-size: 18px; }
 .customer-settlement-sheet > summary small { color: var(--muted); }
 .customer-settlement-sheet > summary strong { font-size: 17px; text-align: right; }
-.settlement-pay-customer { color: #c62828; }
+.settlement-pay-customer, .settlement-ledger-result b.settlement-pay-customer { color: #000; }
 .settlement-customer-pay { color: #087f5b; }
 
 .customer-settlement-body {
@@ -1018,7 +1018,7 @@ label {
   font-weight: 800;
   text-align: center;
 }
-.settlement-direction.pay-customer { color: #b42318; border-color: #f5b7b1; background: #fff1f0; }
+.settlement-direction.pay-customer { color: #000; border-color: #f5b7b1; background: #fff1f0; }
 .settlement-direction.customer-pay { color: #087f5b; border-color: #9bd8c2; background: #ecfdf5; }
 .settlement-direction.settled { color: #475569; border-color: #cbd5e1; background: #f8fafc; }
 

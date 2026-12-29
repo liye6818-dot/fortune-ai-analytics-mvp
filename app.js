@@ -547,7 +547,9 @@ function removeCustomerNameFromText(text, customer) {
 }
 
 function parseInputContext(text) {
-  const detectedCustomer = findCustomerInText(text);
+  // Amount units such as 米 can also be customer names.
+  const customerText = text.replace(/(各(?:数|數|号)?\s*\d+(?:\.\d+)?\s*)[米元块斤]/g, "$1 ");
+  const detectedCustomer = findCustomerInText(customerText);
   const region = detectRegion(text, $("defaultRegion").value);
   const customer = detectedCustomer ? normalizeCustomer(detectedCustomer) : currentCustomer();
   return {
@@ -695,9 +697,12 @@ function regionalInput(text, fallback, type) {
   const clean = text.normalize("NFKC").replace(/香港/g,"港").replace(/澳[门門]/g,"澳")
     .replace(/兩/g,"两").replace(/邊/g,"边").replace(/數/g,"数").replace(/樣/g,"样")
     .replace(bothRegions,"双区").replace(/双区\s*一样/g,"双区");
-  if (fallback !== "港澳" && !clean.includes("双区") && !(clean.includes("港") && clean.includes("澳")) &&
+  const explicitGroups = clean.split(/[!;\r\n]+/).map(s=>s.trim()).filter(Boolean);
+  const fixedAmounts = type === "特码" && explicitGroups.length > 1 &&
+    explicitGroups.every(s=>/^(?:港|澳|双区)?\s*(?:特码\s*)?[\d\s.,、。]+各(?:数|号)?\s*(?:\d+(?:\.\d+)?)?\s*[米元块斤]?\s*(?:港|澳|双区)?$/.test(s));
+  if (!fixedAmounts && fallback !== "港澳" && !clean.includes("双区") && !(clean.includes("港") && clean.includes("澳")) &&
       !/\d{4,}[\s,，.、\d]*各/.test(clean)) return null;
-  const lines = clean.split(/[\r\n;；]+/).map(s=>s.trim()).filter(Boolean);
+  const lines = clean.split(/[!\r\n;；]+/).map(s=>s.trim()).filter(Boolean);
   const trailingBoth = lines.length > 1 && lines.at(-1) === "双区";
   if (trailingBoth) lines.pop();
   const results = [], pending = [];
@@ -710,12 +715,12 @@ function regionalInput(text, fallback, type) {
       if (marks.length > 1) { pending.push(chunk); continue; }
       const mark = marks[0] || (trailingBoth || fallback === "港澳" ? "双区" : "");
       const regions = mark === "双区" ? ["澳门","香港"] : [mark === "港" ? "香港" : mark === "澳" ? "澳门" : fallback];
-      let body = chunk.replace(/双区|港|澳/g,"").trim();
-      const m = body.match(/^(?:特码\s*)?([\d\s.,、，]+|[鼠牛虎兔龙蛇马羊猴鸡狗猪]+)\s*各(?:数|号)?\s*(\d+(?:\.\d+)?)?\s*(?:元|块)?$/);
+      let body = chunk.replace(/双区|港|澳/g,"").replace(/。/g,".").trim();
+      const m = body.match(/^(?:特码\s*)?([\d\s.,、，]+|[鼠牛虎兔龙蛇马羊猴鸡狗猪]+)\s*各(?:数|号)?\s*(\d+(?:\.\d+)?)?\s*(?:元|块|米|斤)?$/);
       for (const region of regions) {
         if (m && (type === "特码" || body.startsWith("特码") || body.includes("各数"))) {
           const tags = zodiacMatches(m[1]);
-          const parts = m[1].trim().split(/[\s.,、，]+/);
+          const parts = m[1].trim().split(/[\s.,、，]+/).filter(Boolean);
           const targets = tags.length ? tags.flatMap(paddedNumbersForZodiac) : parts.flatMap(p =>
             p.length > 2 && p.length % 2 === 0 ? p.match(/../g) : [p]);
           const valid = targets.length && targets.every(n=>/^\d{1,2}$/.test(n) && +n>=1 && +n<=49)
@@ -3047,7 +3052,7 @@ async function recognizeImageOrders(file) {
 }
 
 function renderParsed() {
-  $("parseStatus").textContent = deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条` : "等待输入";
+  $("parseStatus").textContent = deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条 · 合计 ${money(batchSum(parsed))}` : "等待输入";
   $("parsedRows").innerHTML = parsed.map((o, index) => `
     <tr>
       <td>
@@ -3869,7 +3874,7 @@ function renderCustomerSettlement() {
             <div><span>返水</span><b>${money(customer.rebate)}</b></div>
             ${payoutGroups.map((group) => `<div><span>${htmlEscape(group.label)}</span><b>${money(group.stake)} × ${money(group.odds)} = ${money(group.payout)}</b></div>`).join("")}
             ${Math.abs(winAdjustment) > 0.001 ? `<div><span>中奖调整</span><b>${money(winAdjustment)}</b></div>` : ""}
-            <div class="settlement-ledger-result"><span>最终结算</span><b>${settlementPayableText(customer.total, customer.rebate, customer.win)}</b></div>
+            <div class="settlement-ledger-result"><span>最终结算</span><b class="${customer.total - customer.rebate - customer.win < 0 ? "settlement-pay-customer" : ""}">${settlementPayableText(customer.total, customer.rebate, customer.win)}</b></div>
           </div>
           <div class="settlement-share-actions"><button type="button" data-share-settlement="${htmlEscape(customer.name)}">分享 / 保存对账图片</button><button class="plain" type="button" data-copy-settlement="${htmlEscape(customer.name)}">复制文字</button></div>
         </div>
@@ -4015,7 +4020,7 @@ function settlementImageBlob(data) {
     ctx.font = `${strong ? "700" : "600"} 25px "Microsoft YaHei", Arial, sans-serif`;
     ctx.fillText(label, 290, y);
     ctx.textAlign = "left";
-    ctx.fillStyle = strong ? "#b42318" : "#111827";
+    ctx.fillStyle = String(value).startsWith("应付客户") ? "#000" : strong ? "#b42318" : "#111827";
     ctx.font = `${strong ? "700" : "600"} 25px "Microsoft YaHei", Arial, sans-serif`;
     ctx.fillText(value, 320, y);
     y += 44;
