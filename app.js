@@ -674,13 +674,125 @@ function renderCustomers() {
   renderCustomerSettings();
 }
 
+function removeCustomer() {
+  const id = $("settingsCustomer").value;
+  const customer = customers.find(c => c.id === id);
+  if (!customer || id === "default") return alert("默认散客不能删除。");
+  if (id === $("entryCustomer").value && ($("orderInput").value.trim() || parsed.length))
+    return alert("该客户还有未入库内容，请先保存或清空输入。");
+  const count = orders.filter(o => o.customerId === id).length;
+  if (!confirm(`删除客户「${customer.name}」及其赔率设置？历史明细（${count} 条）和结算记录保留。`)) return;
+  customers = customers.filter(c => c.id !== id);
+  if ($("entryCustomer").value === id) $("entryCustomer").value = "default";
+  $("settingsCustomer").value = "default";
+  saveAll();
+  renderCustomers();
+  $("customerSettingsStatus").textContent = "已删除客户，历史记录保留";
+}
+
+const bothRegions = /港[、和与及\s]*澳|澳[、和与及\s]*港|两边|两地|两方/g;
+function regionalInput(text, fallback, type) {
+  const clean = text.normalize("NFKC").replace(/香港/g,"港").replace(/澳[门門]/g,"澳")
+    .replace(/兩/g,"两").replace(/邊/g,"边").replace(/數/g,"数").replace(/樣/g,"样")
+    .replace(bothRegions,"双区").replace(/双区\s*一样/g,"双区");
+  if (fallback !== "港澳" && !clean.includes("双区") && !(clean.includes("港") && clean.includes("澳")) &&
+      !/\d{4,}[\s,，.、\d]*各/.test(clean)) return null;
+  const lines = clean.split(/[\r\n;；]+/).map(s=>s.trim()).filter(Boolean);
+  const trailingBoth = lines.length > 1 && lines.at(-1) === "双区";
+  if (trailingBoth) lines.pop();
+  const results = [], pending = [];
+  for (const line of lines) {
+    const chunks = (/^(港|澳|双区)/.test(line)
+      ? line.replace(/(\d)\s*[,，]?\s*(?=港|澳|双区)/g,"$1\n")
+      : line.replace(/(港|澳|双区)\s*[,，]?\s*(?=[0-9鼠牛虎兔龙蛇马羊猴鸡狗猪特平])/g,"$1\n")).split("\n");
+    for (let chunk of chunks) {
+      const marks = [...new Set(chunk.match(/双区|港|澳/g) || [])];
+      if (marks.length > 1) { pending.push(chunk); continue; }
+      const mark = marks[0] || (trailingBoth || fallback === "港澳" ? "双区" : "");
+      const regions = mark === "双区" ? ["澳门","香港"] : [mark === "港" ? "香港" : mark === "澳" ? "澳门" : fallback];
+      let body = chunk.replace(/双区|港|澳/g,"").trim();
+      const m = body.match(/^(?:特码\s*)?([\d\s.,、，]+|[鼠牛虎兔龙蛇马羊猴鸡狗猪]+)\s*各(?:数|号)?\s*(\d+(?:\.\d+)?)?\s*(?:元|块)?$/);
+      for (const region of regions) {
+        if (m && (type === "特码" || body.startsWith("特码") || body.includes("各数"))) {
+          const tags = zodiacMatches(m[1]);
+          const parts = m[1].trim().split(/[\s.,、，]+/);
+          const targets = tags.length ? tags.flatMap(paddedNumbersForZodiac) : parts.flatMap(p =>
+            p.length > 2 && p.length % 2 === 0 ? p.match(/../g) : [p]);
+          const valid = targets.length && targets.every(n=>/^\d{1,2}$/.test(n) && +n>=1 && +n<=49)
+            && new Set(targets.map(Number)).size === targets.length;
+          results.push(makeOrder({raw:chunk,region,type:"特码",targets:valid ? targets.map(n=>pad(+n)) : [],amount:+m[2] || 0}));
+        } else {
+          const items = parseInputText(body,region,type);
+          pending.push(...deferredLines);
+          if (!items.length && !deferredLines.length) pending.push(chunk);
+          results.push(...items);
+        }
+      }
+    }
+  }
+  deferredLines = [...new Set(pending)];
+  return results;
+}
+
+function invalidRegionalNumbers(o) {
+  return o.targets.some(n=>!/^\d{1,2}$/.test(n) || +n<1 || +n>49) || new Set(o.targets.map(Number)).size!==o.targets.length;
+}
+function batchSum(list) {
+  return list.reduce((sum,o)=>sum+Number(o.total||0),0);
+}
+function batchSummary(list) {
+  return ["澳门","香港"].map(region=>region+" "+money(batchSum(list.filter(o=>o.region===region)))).join(" ｜ ")+" ｜ 合计 "+money(batchSum(list));
+}
+function groupedRow(list) {
+  const first = list[0];
+  const edit = (o,field)=>`<input type="number" class="order-edit-number" min="0" step="0.01" data-order-id="${o.id}" data-field="${field}" value="${money(o[field])}">`;
+  return `<tr><td><small>${new Date(first.createdAt).toLocaleString()}</small></td>
+    <td>${htmlEscape(first.customerName)}</td><td colspan="8">
+    <details><summary style="cursor:pointer;font-weight:bold">港澳合单 · ${batchSummary(list)}</summary>
+    <div style="white-space:pre-wrap">${htmlEscape(first.batchOriginal)}</div>
+    ${list.map(o=>`<div>${htmlEscape([o.region,o.type,o.targets.join(" "), "各"+money(o.amount), "小计"+money(o.total),o.status].join(" "))} 赔率 ${edit(o,"odds")} 返水 ${edit(o,"rebate")}</div>`).join("")}
+    <button type="button" class="batch-edit plain" data-order-id="${first.id}">编辑整单</button></details></td>
+    <td>${money(list.reduce((s,o)=>s+Number(o.profit||0),0))}</td><td><button type="button" class="plain danger-text order-delete" data-order-id="${first.id}">整单撤单</button></td></tr>`;
+}
+function editBatch(id) {
+  const first = orders.find(o=>o.id===id);
+  if(!first) return;
+  const list = orders.filter(o=>o.batchGroup===first.batchGroup);
+  if (list.some(o=>o.period || o.drawNumbers) || settlementManual[first.batchGroup]) return alert("已结算或手动调整的单据不能改写。");
+  const form=document.createElement("dialog");
+  form.style.cssText="width:min(94vw,520px);max-height:85vh;overflow:auto";
+  form.innerHTML=`<h3>编辑整单</h3><p style="white-space:pre-wrap">${htmlEscape(first.batchOriginal)}</p>
+  ${list.map(o=>`<fieldset><legend>${htmlEscape(o.region+" "+o.type)}</legend><label>内容<input value="${htmlEscape(o.targets.join(" "))}"></label><label>单价<input type="number" min="0.01" step="0.01" value="${o.amount}"></label></fieldset>`).join("")}
+  <p></p><button type="button">保存整单</button> <button type="button">取消</button>`;
+  document.body.append(form);
+  const [save,cancel]=form.querySelectorAll("button");
+  function preview(){
+    const next=Array.from(form.querySelectorAll("fieldset"),(row,i)=>{
+      const [content,amount]=row.querySelectorAll("input");
+      const o={...list[i],amount:Number(amount.value)};
+      if(content.value!==o.targets.join(" ")) o.targets=normalizeTargetsForType(o.type,content.value);
+      updateOrderTotal(o);
+      return o;
+    });
+    save.disabled=next.some(o=>!Number.isFinite(o.amount) || o.amount<=0 || validateParsedOrder(o).length || (o.type==="特码" && invalidRegionalNumbers(o)));
+    form.querySelectorAll("p")[1].textContent=batchSummary(next);
+    return next;
+  }
+  form.oninput=preview;
+  save.onclick=()=>{const next=preview(); if(save.disabled)return; list.forEach((o,i)=>Object.assign(o,next[i]));saveAll();form.close();renderAll()};
+  cancel.onclick=()=>form.close();
+  form.onclose=()=>form.remove();
+  preview();form.showModal();
+}
+
 function addCustomer() {
   const name = $("customerNameInput").value.trim();
   if (!name) {
     alert("请先填写客户名称。");
     return;
   }
-  const existing = customers.find((customer) => customer.name === name);
+  const existing = customers.find((customer) => compactText(customer.name) === compactText(name));
+  if (!existing && orders.some(o=>compactText(o.customerName)===compactText(name))) return alert("历史单据中已有同名客户，请使用不同名称，避免合并结算。");
   const customer = existing || {
     id: "cus_" + Date.now().toString(36),
     name,
@@ -1050,6 +1162,7 @@ function normalizeTargetsForType(type, value) {
 
 function validateParsedOrder(order) {
   const warnings = [];
+  if (order.regionalInput && order.type === "特码" && invalidRegionalNumbers(order)) warnings.push("号码须为01至49且不能重复");
   if (!Number(order.amount)) warnings.push("缺少金额");
   if (!order.targets?.length) warnings.push("缺少内容");
   const comboSize = zodiacComboSize(order.type);
@@ -1831,8 +1944,11 @@ function attachSourceItems(items, forceNew = false) {
 function parseOrders(learningSourceText = null) {
   const context = parseInputContext($("orderInput").value);
   const learningSource = typeof learningSourceText === "string" ? learningSourceText : $("orderInput").value;
-  applyParseContextToControls(context);
-  parsed = attachSourceItems(parseInputText(context.text, context.region, $("defaultType")?.value || "特码")
+  const fallbackRegion = $("defaultRegion").value;
+  const type = $("defaultType")?.value || "特码";
+  const regional = regionalInput(context.text, fallbackRegion, type);
+  applyParseContextToControls(regional ? {...context,region:fallbackRegion} : context);
+  parsed = attachSourceItems((regional || parseInputText(context.text, context.region, type))
     .flatMap(expandZodiacComboOrder)
     .flatMap(expandMainZodiacSingles)
     .map((order) => applyCustomerDefaults(order, context.customer)));
@@ -1851,12 +1967,15 @@ function parseOrders(learningSourceText = null) {
     reason: learningSettings().enabled ? "no_match" : "learning_disabled",
     normalizedText: normalizeLearningText(learningSource)
   };
+  if (!regional) {
   parsed = applyMixedEachNumberRule(learningSource, parsed);
   if (!learningAppliedCaseId) parsed = applyEachNumberXRule(learningSource, parsed);
   if (!learningAppliedCaseId) parsed = applyZodiacGroupedLearningRule(learningSource, parsed);
   if (!learningAppliedCaseId) parsed = applyExactLearningCase(learningSource, parsed);
   if (!learningAppliedCaseId && learningLastDecision.caseId !== "builtin-each-number-x-v1") parsed = applyConfirmedAdditionRules(learningSource, parsed);
+  }
   parsed = attachSourceItems(parsed, Boolean(learningAppliedCaseId));
+  if (regional) parsed.forEach(o=>{o.regionalInput=true;o.warnings=validateParsedOrder(o)});
   renderParsed();
   renderDeferred();
   renderLearningEntryStatus();
@@ -1873,7 +1992,7 @@ function populateDefaultTypeSelect() {
 
 function scheduleParseOrders() {
   clearTimeout(scheduleParseOrders.timer);
-  scheduleParseOrders.timer = setTimeout(parseOrders, 120);
+  scheduleParseOrders.timer = setTimeout(()=>{scheduleParseOrders.timer=null;parseOrders()}, 120);
 }
 
 function setOcrStatus(text) {
@@ -2928,7 +3047,7 @@ async function recognizeImageOrders(file) {
 }
 
 function renderParsed() {
-  $("parseStatus").textContent = parsed.length ? `已解析 ${parsed.length} 条` : "等待输入";
+  $("parseStatus").textContent = deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条` : "等待输入";
   $("parsedRows").innerHTML = parsed.map((o, index) => `
     <tr>
       <td>
@@ -2970,7 +3089,7 @@ function addParsedOrder() {
   const source = parsed[parsed.length - 1];
   const order = applyCustomerDefaults(makeOrder({
     raw: `${$("orderInput")?.value || ""}（人工新增）`,
-    region: $("defaultRegion")?.value || "澳门",
+    region: $("defaultRegion")?.value === "香港" ? "香港" : "澳门",
     type: $("defaultType")?.value || "特码",
     targets: [],
     amount: 0
@@ -3103,7 +3222,15 @@ function renderDeferred() {
 }
 
 function saveParsed() {
+  if (scheduleParseOrders.timer) {
+    clearTimeout(scheduleParseOrders.timer);
+    scheduleParseOrders.timer = null;
+    parseOrders();
+  }
   parsed.forEach((_, index) => refreshParsedOrder(index));
+  const mixed = new Set(parsed.map(o=>o.region)).size > 1;
+  const batchGroup = mixed ? makeId() : null;
+  if ((mixed || parsed.some(o=>o.regionalInput)) && (deferredLines.length || parsed.some(o=>o.warnings.length || o.amount<=0))) return alert("请补齐金额、检查号码及未识别行，整单尚未入库。");
   const valid = parsed.filter((o) => !o.warnings.length);
   if (!valid.length) {
     alert("没有可入库的注单，请先检查解析提示。");
@@ -3120,12 +3247,14 @@ function saveParsed() {
     rebate: Number(o.rebate ?? customerRebate(customer, o) ?? 0),
     id: makeId(),
     createdAt: savedAt,
+    ...(mixed ? {batchGroup,sourceBatchId:batchGroup,batchOriginal:$("orderInput").value} : {}),
     sourceSavedAt: savedAt
   })), ...orders];
   parsed = [];
   deferredLines = [];
   $("orderInput").value = "";
   saveAll();
+  $("defaultRegion").value = "澳门";
   renderAll();
   if (remembered) alert("本次人工修正已保存到本地解析学习库");
 }
@@ -3943,7 +4072,13 @@ function renderReportSettlement() {
 function renderOrders() {
   const q = $("orderSearch").value.trim();
   const rows = orders.filter((o) => !q || [o.customerName, o.region, o.type, o.targets.join(" "), o.status].join(" ").includes(q));
-  $("orderRows").innerHTML = rows.map((o) => `
+  const groups = new Map();
+  for(const o of orders) if(o.batchGroup){
+    if(!groups.has(o.batchGroup)) groups.set(o.batchGroup,[]);
+    groups.get(o.batchGroup).push(o);
+  }
+  const seen = new Set();
+  $("orderRows").innerHTML = rows.filter(o=>!o.batchGroup || (!seen.has(o.batchGroup) && seen.add(o.batchGroup))).map((o) => o.batchGroup ? groupedRow(groups.get(o.batchGroup)) : `
     <tr>
       <td><small>${new Date(o.createdAt).toLocaleString()}</small></td>
       <td>${htmlEscape(o.customerName || "散客")}</td>
@@ -3965,6 +4100,7 @@ function renderOrders() {
   $("orderRows").querySelectorAll(".order-edit-number").forEach((input) => {
     input.addEventListener("change", updateSavedOrderFromEdit);
   });
+  $("orderRows").querySelectorAll(".batch-edit").forEach(b=>b.onclick=()=>editBatch(b.dataset.orderId));
   $("orderRows").querySelectorAll(".order-delete").forEach((button) => {
     button.addEventListener("click", deleteSavedOrder);
   });
@@ -3974,6 +4110,13 @@ function deleteSavedOrder(event) {
   const id = event.currentTarget.dataset.orderId;
   const order = orders.find((item) => item.id === id);
   if (!order) return;
+  if(order.batchGroup){
+    const group=orders.filter(o=>o.batchGroup===order.batchGroup);
+    if(!confirm("确认整单撤单？"+order.customerName+" · "+batchSummary(group)))return;
+    orders=orders.filter(o=>o.batchGroup!==order.batchGroup);
+    delete settlementManual[order.batchGroup];
+    saveAll();renderAll();return;
+  }
   const label = `${order.customerName || "散客"} ${order.region} ${order.type} ${(order.targets || []).join(" ")} ${money(order.total)}`;
   if (!confirm(`确认撤单？\n${label}`)) return;
   orders = orders.filter((item) => item.id !== id);
@@ -3995,7 +4138,7 @@ function renderStats() {
   const total = orders.reduce((sum, o) => sum + o.total, 0);
   const win = orders.reduce((sum, o) => sum + (o.winAmount || 0), 0);
   const profit = orders.reduce((sum, o) => sum + (o.profit || 0), 0);
-  $("totalOrders").textContent = orders.length;
+  $("totalOrders").textContent = new Set(orders.map(o=>o.batchGroup||o.id)).size;
   $("totalAmount").textContent = money(total);
   $("winAmount").textContent = money(win);
   $("netProfit").textContent = money(profit);
@@ -4181,6 +4324,7 @@ function bindControls() {
   });
   setClick("parseBtn", parseOrders);
   setClick("addCustomerBtn", addCustomer);
+  setClick("deleteCustomerBtn", removeCustomer);
   setClick("saveCustomerSettingsBtn", saveCustomerSettings);
   setClick("saveParsedBtn", saveParsed);
   setClick("clearInputBtn", clearInput);

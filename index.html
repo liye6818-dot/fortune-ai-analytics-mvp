@@ -159,6 +159,7 @@
               <label>客户
                 <select id="settingsCustomer"></select>
               </label>
+              <button id="deleteCustomerBtn" class="plain danger-text" type="button">删除客户</button>
               <button id="saveCustomerSettingsBtn" type="button" onclick="FortuneApp.saveCustomerSettings()">保存设置</button>
             </div>
             <div id="customerOddsGrid" class="odds-grid"></div>
@@ -203,7 +204,8 @@
         <div class="toolbar">
           <select id="defaultRegion">
             <option value="澳门">默认澳门</option>
-            <option value="香港">默认香港</option>
+            <option value="香港">香港（仅本单）</option>
+            <option value="港澳">港澳双录（仅本单）</option>
           </select>
           <select id="defaultType" aria-label="默认玩法"></select>
           <select id="entryCustomer"></select>
@@ -409,7 +411,7 @@
     </main>
 
     <script src="./config.js?v=20261229_hk2"></script>
-    <script src="./app.js?v=20261229_hk2"></script>
+    <script src="./app.js?v=20261229_regions1"></script>
     <script src="./pwa.js?v=20260901_hao_parser_5"></script>
   </body>
 </html>
