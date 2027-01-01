@@ -2172,13 +2172,68 @@ function structuredInput(text, region, defaultType, customerId) {
 }
 
 
+function normalizeOrderAliases(text) {
+  return text.replace(/复试|複試|複式/g, "复式")
+    .replace(/([二三四五两2-5２-５])[ \t]*[联聯連连]/g, (all,n,offset) => {
+      if (offset && /[0-9０-９]/.test(text[offset-1])) return all;
+      const digit = n.normalize("NFKC");
+      return ("零一二三四五"[Number(digit)] || (n==="两"?"二":n)) + "连";
+    })
+    .replace(/(?<![\d.０-９])([0-9０-９]+)[ \t]*([百千])(?![\d０-９一二三四五六七八九十百千])/g,
+      (_,n,unit)=>String(Number(n.normalize("NFKC")) * (unit==="千"?1000:100)));
+}
+
+function pairBlocks(text) {
+  const lines = formatLines(text);
+  const blocks = [];
+  let start = 0;
+  for (let i=0;i<lines.length;i++) {
+    const footer = compactLine(lines[i]).match(/^二连肖?(?:各|每组|=|:)?(\d+(?:\.\d+)?)斤?$/);
+    if (!footer) continue;
+    let j=i;
+    while (j>start && /^[鼠牛虎兔龙蛇马羊猴鸡狗猪]{2}$/.test(compactLine(lines[j-1]).replace(/[*×~+]/g,""))) j--;
+    if (j===i) continue;
+    if (j>start) blocks.push({text:lines.slice(start,j).join("\n")});
+    for (let k=j;k<i;k++) {
+      blocks.push({text:lines[k]+" "+lines[i], pair:sourceZodiacs(lines[k]), amount:Number(footer[1])});
+    }
+    start=i+1;
+  }
+  if (!start) return [];
+  if (start<lines.length) blocks.push({text:lines.slice(start).join("\n")});
+  return blocks;
+}
+
+function mixedPairInput(context, type) {
+  const blocks = pairBlocks(context.text);
+  if (!blocks.length) return null;
+  const rows=[], pending=[];
+  for (const block of blocks) {
+    if (block.pair) {
+      const regions = context.region==="港澳" ? ["香港","澳门"] : [context.region];
+      for (const region of regions) rows.push(makeOrder({raw:block.text,region,type:"二连肖",targets:block.pair,amount:block.amount}));
+      continue;
+    }
+    deferredLines=[];
+    const chunk = structuredInput(block.text, context.region, type, context.customer.id)?.rows
+      || regionalInput(block.text,context.region,type) || parseInputText(block.text,context.region,type);
+    rows.push(...chunk);
+    pending.push(...deferredLines);
+    if (!chunk.length && !deferredLines.length) pending.push(block.text);
+  }
+  return {rows,pending};
+}
+
+
 function parseOrders(learningSourceText = null) {
   const context = parseInputContext($("orderInput").value);
   const learningSource = typeof learningSourceText === "string" ? learningSourceText : $("orderInput").value;
   const fallbackRegion = $("defaultRegion").value;
   const type = $("defaultType")?.value || "特码";
-  const structured = structuredInput(context.text, context.region, type, context.customer.id);
-  if (structured) deferredLines = [];
+  context.text = normalizeOrderAliases(context.text);
+  const structured = structuredInput(context.text, context.region, type, context.customer.id)
+    || mixedPairInput(context, type);
+  if (structured) deferredLines = structured.pending || [];
   const regional = structured ? null : regionalInput(context.text, fallbackRegion, type);
   applyParseContextToControls(regional ? {...context,region:fallbackRegion} : context);
   parsed = attachSourceItems((structured?.rows || regional || parseInputText(context.text, context.region, type))
@@ -3396,6 +3451,12 @@ function updateParsedFromEdit(event) {
   else order[field] = input.value;
   if (field === "type" && zodiacComboSize(order.type)) {
     const original = sourceZodiacs(order.sourceItemText || order.raw);
+    if (order.type === "二连肖" && !Number(order.amount) && original.length===2) {
+      const matches = pairBlocks(normalizeOrderAliases($("orderInput").value))
+        .filter(b=>b.pair?.join("")===original.join(""));
+      const amounts = new Set(matches.map(b=>b.amount));
+      if (amounts.size===1) order.amount = matches[0].amount;
+    }
     const manual = order.targets.flatMap(sourceZodiacs);
     if (manual.length && order.targets.every(t=>sourceZodiacs(t).length)) order.targets = manual;
     else if (original.length) order.targets = original;
