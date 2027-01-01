@@ -1,6 +1,6 @@
-const CACHE_NAME = "fortune-current-pwa-20270101-v24-learning";
+const CACHE_NAME = "fortune-current-pwa-20270101-v25-separators";
 const APP_SHELL = [
-  "./", "./index.html", "./styles.css?v=20270101_learning2", "./config.js?v=20261229_hk2", "./app.js?v=20270101_learning2", "./pwa.js",
+  "./", "./index.html", "./styles.css?v=20270101_learning2", "./config.js?v=20261229_hk2", "./app.js?v=20270101_fix25", "./pwa.js",
   "./manifest.json", "./offline.html", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/maskable-512.png"
 ];

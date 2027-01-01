@@ -1999,13 +1999,13 @@ function attachSourceItems(items, forceNew = false) {
 }
 
 function formatLines(text) {
-  return text.normalize("NFKC").replace(/龍/g,"龙").replace(/馬/g,"马").replace(/雞/g,"鸡")
+  return text.normalize("NFKC").replace(/[\u200B-\u200F\u2060\uFEFF]/g, "").replace(/龍/g,"龙").replace(/馬/g,"马").replace(/雞/g,"鸡")
     .replace(/豬/g,"猪").replace(/連/g,"连").replace(/數/g,"数").replace(/號/g,"号")
     .split(/[\r\n;]+/).map(s => s.trim()).filter(Boolean);
 }
 
 function compactLine(line) {
-  return line.replace(/[\s,、。·]+/g, "").replace(/([鼠牛虎兔龙蛇马羊猴鸡狗猪])\.(?=[鼠牛虎兔龙蛇马羊猴鸡狗猪])/g, "$1")
+  return line.replace(/[\s,、。·]+/g, "").replace(/([鼠牛虎兔龙蛇马羊猴鸡狗猪])[.‧•･・∙⋅●﹒丶:|\/\\_—–-]+(?=[鼠牛虎兔龙蛇马羊猴鸡狗猪])/g, "$1")
     .replace(/([2-5])连肖/g, (_, n) => "零一二三四五"[n] + "连肖").replace(/[元米块]$/, "");
 }
 
@@ -3244,8 +3244,15 @@ function renderParsed() {
     </tr>
   `).join("");
   $("parsedRows").querySelectorAll(".remove-preview").forEach(button => {
+    const row = parsed[Number(button.dataset.index)];
+    // Keep blur from rebuilding the table before the tap reaches its button.
+    button.onmousedown = event => event.preventDefault();
     button.onclick = () => {
-      parsed.splice(Number(button.dataset.index), 1);
+      const editor = document.activeElement;
+      if (editor?.matches("#parsedRows .parsed-edit")) editor.blur();
+      const index = parsed.indexOf(row);
+      if (index < 0) return;
+      parsed.splice(index, 1);
       renderParsed();
       renderDeferred();
     };
@@ -4535,7 +4542,7 @@ function bindControls() {
   setClick("clearOrdersBtn", clearOrders);
   setClick("openEntryToolsBtn", openEntryTools);
   on("orderInput", "input", scheduleParseOrders);
-  on("orderInput", "paste", () => setTimeout(parseOrders, 0));
+  // Paste triggers input too. Schedule one parse so a second pass cannot undo edits.
   on("defaultRegion", "change", parseOrders);
   on("defaultType", "change", parseOrders);
   on("entryCustomer", "change", parseOrders);
