@@ -2145,3 +2145,21 @@ label {
     padding-top: 3px !important;
   }
 }
+
+.main-zodiac-settings { margin:12px 0; padding:10px; border:1px solid #b58a424d; border-radius:12px; }
+.main-zodiac-settings > summary { display:flex; justify-content:space-between; cursor:pointer; font-weight:700; gap:6px; }
+.main-zodiac-settings > summary::after { content:"＋"; }
+.main-zodiac-settings[open] > summary::after { content:"−"; }
+.main-zodiac-actions { display:flex; align-items:center; gap:10px; margin:12px 0; }
+.main-zodiac-actions select { flex:1; min-width:58px; width:auto; }
+.main-zodiac-actions button { width:auto; }
+.main-zodiac-actions button:disabled { opacity:.55; }
+#mainZodiacStatus { font-size:13px; }
+#zodiacPreview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); gap:4px 8px; margin:10px 0; font:14px/1.8 monospace; }
+#zodiacPreview b { margin-right:8px; }
+#zodiacPreview div:first-child { background:#daa52030; border-radius:5px; font-weight:bold; }
+
+.parsed-table .targets-cell .play-choice { display:block; width:100%; min-width:0; min-height:30px; margin-bottom:4px; font-size:14px; }
+
+.play-edit-line { display:flex; align-items:center; gap:4px; }
+.play-edit-line .remove-preview { flex:none; width:auto; min-height:30px; padding:3px 5px; font-size:12px; color:#a32a23; background:transparent; border:0; }

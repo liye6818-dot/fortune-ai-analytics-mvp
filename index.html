@@ -28,7 +28,7 @@
     <link rel="apple-touch-startup-image" href="./splash/splash-1290x2796.png?v=20260703_pwa_1" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" />
     <link rel="apple-touch-startup-image" href="./splash/splash-1536x2048.png?v=20260703_pwa_1" media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2)" />
     <link rel="apple-touch-startup-image" href="./splash/splash-2048x2732.png?v=20260703_pwa_1" media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2)" />
-    <link rel="stylesheet" href="./styles.css?v=20261229_groups2" />
+    <link rel="stylesheet" href="./styles.css?v=20270101_learning2" />
     <style>
       @media (max-width: 640px) {
         .orders-table th:nth-child(11),
@@ -239,6 +239,17 @@
             <small id="zodiacRiskSummary">12 个生肖累计金额</small>
           </summary>
           <button class="sheet-close" type="button" data-mobile-panel="close">关闭</button>
+          <details class="main-zodiac-settings">
+            <summary>自定义换主肖 <small id="activeZodiac"></small></summary>
+            <div class="main-zodiac-actions">
+              <label for="mainZodiac">主肖</label>
+              <select id="mainZodiac"></select>
+              <button id="applyMainZodiac" type="button" disabled>保存主肖</button>
+            </div>
+            <div id="mainZodiacStatus" role="status"></div>
+            <div id="zodiacPreview"></div>
+            <small>仅在本机生效。请在新一批录单前切换。</small>
+          </details>
           <div id="zodiacRiskRows" class="zodiac-grid"></div>
           <div id="comboRiskRows" class="combo-risk-list"></div>
         </details>
@@ -313,7 +324,7 @@
         </div>
         <div id="drawSummary" class="summary-line">尚未开奖</div>
         <div id="drawBlessing" class="draw-blessing" aria-label="开奖祝福短片">
-          <video id="drawBlessingVideo" src="./draw-blessing.mp4?v=20261229_fortune" controls autoplay muted playsinline preload="metadata"></video>
+          <video id="drawBlessingVideo" src="./draw-blessing.mp4?v=20270101_learning2" controls autoplay muted playsinline preload="metadata"></video>
         </div>
       </section>
 
@@ -411,7 +422,7 @@
     </main>
 
     <script src="./config.js?v=20261229_hk2"></script>
-    <script src="./app.js?v=20261229_fortune"></script>
+    <script src="./app.js?v=20270101_learning2"></script>
     <script src="./pwa.js?v=20260901_hao_parser_5"></script>
   </body>
 </html>

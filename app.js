@@ -42,7 +42,9 @@ function normalizeAccessCode(code) {
 }
 
 const zodiacOrder = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"];
-const currentYearZodiac = "马";
+const mainZodiacKey = "fortune.mainZodiac";
+const savedMainZodiac = safeStorageGet(mainZodiacKey);
+let currentYearZodiac = zodiacOrder.includes(savedMainZodiac) ? savedMainZodiac : "马";
 const red = new Set([1, 2, 7, 8, 12, 13, 18, 19, 23, 24, 29, 30, 34, 35, 40, 45, 46]);
 const blue = new Set([3, 4, 9, 10, 14, 15, 20, 25, 26, 31, 36, 37, 41, 42, 47, 48]);
 const green = new Set([5, 6, 11, 16, 17, 21, 22, 27, 28, 32, 33, 38, 39, 43, 44, 49]);
@@ -910,14 +912,64 @@ function chineseAmountToNumber(input) {
   return digit[text] ?? null;
 }
 
+function zodiacForNumber(n, main) {
+  return zodiacOrder[(zodiacOrder.indexOf(main) - ((n - 1) % 12) + 12) % 12];
+}
+
+function bindMainZodiac() {
+  const select = $("mainZodiac");
+  const apply = $("applyMainZodiac");
+  if (!select || !apply) return;
+  select.replaceChildren(...zodiacOrder.map(z => new Option(z, z)));
+  select.value = currentYearZodiac;
+  function preview() {
+    const main = select.value;
+    apply.disabled = main === currentYearZodiac;
+    $("activeZodiac").textContent = "当前主肖 · " + currentYearZodiac;
+    $("zodiacPreview").replaceChildren(...Array.from({ length: 12 }, (_, i) => {
+      const row = document.createElement("div");
+      const name = document.createElement("b");
+      name.textContent = zodiacForNumber(i + 1, main);
+      const nums = [];
+      for (let n = i + 1; n <= 49; n += 12) nums.push(pad(n));
+      row.append(name, nums.join(" "));
+      return row;
+    }));
+  }
+  select.onchange = () => {
+    preview();
+    $("mainZodiacStatus").textContent = apply.disabled ? "" : "以下为预览，保存后生效。";
+  };
+  apply.onclick = () => {
+    const next = select.value;
+    if (!zodiacOrder.includes(next) || next === currentYearZodiac) return;
+    const status = $("mainZodiacStatus");
+    if (orders.length || parsed.length || deferredLines.length || reportCopySnapshot) {
+      status.textContent = "当前仍有注单、待处理内容或未确认上报。请先完成本批处理并留存记录，空单时再切换。";
+      return;
+    }
+    safeStorageSet(mainZodiacKey, next);
+    if (safeStorageGet(mainZodiacKey) !== next) {
+      status.textContent = "本机保存失败，主肖未更改。请检查浏览器存储权限。";
+      return;
+    }
+    currentYearZodiac = next;
+    preview();
+    $("drawSummary").textContent = $("drawSummary").textContent.replace(/特码 ([0-9]{2}) ./, (_, num) => "特码 " + num + " " + numberMeta(num).zodiac);
+    renderAll();
+    status.textContent = "已在本机保存，当前主肖为" + next + "。";
+  };
+  preview();
+}
+
 function numberMeta(num) {
   const n = Number(num);
-  const currentIndex = zodiacOrder.indexOf(currentYearZodiac);
-  const zodiacIndex = (currentIndex - ((n - 1) % 12) + 12) % 12;
+
+
   return {
     number: n,
     label: pad(n),
-    zodiac: zodiacOrder[zodiacIndex],
+    zodiac: zodiacForNumber(n, currentYearZodiac),
     tail: n % 10,
     color: red.has(n) ? "红波" : blue.has(n) ? "蓝波" : "绿波",
     size: n >= 25 ? "大" : "小",
@@ -1946,14 +1998,111 @@ function attachSourceItems(items, forceNew = false) {
   });
 }
 
+function formatLines(text) {
+  return text.normalize("NFKC").replace(/龍/g,"龙").replace(/馬/g,"马").replace(/雞/g,"鸡")
+    .replace(/豬/g,"猪").replace(/連/g,"连").replace(/數/g,"数").replace(/號/g,"号")
+    .split(/[\r\n;]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function compactLine(line) {
+  return line.replace(/[\s,、。·]+/g, "").replace(/([鼠牛虎兔龙蛇马羊猴鸡狗猪])\.(?=[鼠牛虎兔龙蛇马羊猴鸡狗猪])/g, "$1")
+    .replace(/([2-5])连肖/g, (_, n) => "零一二三四五"[n] + "连肖").replace(/[元米块]$/, "");
+}
+
+// Only infer a shorthand when every target and amount can be recovered from the input.
+function shorthandParts(line) {
+  if (/\d[\s,、]+\d/.test(line)) return null;
+  const m = compactLine(line).match(/^([鼠牛虎兔龙蛇马羊猴鸡狗猪]{2,5})(各|=|:|x|×|\*|)(\d+(?:\.\d+)?)$/i);
+  if (!m || new Set(m[1]).size !== m[1].length || !(Number(m[3]) > 0)) return null;
+  return { targets: [...m[1]], marker: m[2] ? "marked" : "bare", amount: Number(m[3]) };
+}
+
+function inferShorthand(text, result) {
+  const rows = formatLines(text).map(shorthandParts);
+  if (!rows.length || rows.length !== result.length) return null;
+  const first = rows[0], type = result[0].type;
+  if (!first || zodiacComboSize(type) !== first.targets.length) return null;
+  if (!rows.every((r,i) => r && r.marker === first.marker && result[i].type === type &&
+    r.amount === result[i].amount && r.targets.join("") === result[i].targets.join(""))) return null;
+  return { type, marker: first.marker };
+}
+
+function structuredInput(text, region, defaultType, customerId) {
+  if (region === "港澳" || defaultType !== "特码") return null;
+  const lines = formatLines(text);
+  if (!lines.length) return null;
+  const rows = [];
+  let active = "", learned = null, recognized = false;
+  const add = (raw,type,targets,amount) => rows.push(makeOrder({raw,region,type,targets,amount}));
+  const atoms = lines.map(compactLine);
+  const shorthand = lines.map(shorthandParts);
+  if (learningSettings().enabled && shorthand.every(Boolean)) {
+    const matches = learningCases().filter(c => c.enabled !== false && c.template?.shorthand &&
+      c.template.shorthand.customerId === customerId &&
+      shorthand.every(r => r.marker === c.template.shorthand.marker &&
+        zodiacComboSize(c.template.shorthand.type) === r.targets.length));
+    if (matches.length && new Set(matches.map(c => c.template.shorthand.type)).size === 1) {
+      learned = matches[0];
+      shorthand.forEach((r,i) => add(lines[i],learned.template.shorthand.type,r.targets,r.amount));
+      return {rows, learned};
+    }
+  }
+  for (let i=0; i<lines.length; i++) {
+    const raw = lines[i], s = atoms[i];
+    const header = s.match(/^([二三四五]连肖)[:：]?$/);
+    if (header) {
+      if (!shorthand[i+1]) return null;
+      active = header[1];
+      recognized = true;
+      continue;
+    }
+    if (/^[鼠牛虎兔龙蛇马羊猴鸡狗猪]{2,5}$/.test(s)) {
+      let j = i;
+      while (j < lines.length && /^[鼠牛虎兔龙蛇马羊猴鸡狗猪]{2,5}$/.test(atoms[j])) j++;
+      const foot = atoms[j]?.match(/^([二三四五]连肖)(?:各|每组|=|:)?(\d+(?:\.\d+)?)$/);
+      if (!foot) return null;
+      for (let k=i;k<j;k++) add(lines[k]+" "+lines[j],foot[1],[...atoms[k]],foot[2]);
+      i=j; active=""; recognized=true;
+      continue;
+    }
+    if (active && shorthand[i]) {
+      add(raw,active,shorthand[i].targets,shorthand[i].amount);
+      continue;
+    }
+    active="";
+    const uncertain = raw.match(/^(\d{1,2})\s*=\s*([Il|ＯOo][0-9]*)$/);
+    if (uncertain && +uncertain[1] >= 1 && +uncertain[1] <= 49) {
+      add(raw,"特码",[pad(+uncertain[1])],0);
+      recognized=true;
+      continue;
+    }
+    const nums = raw.match(/^(\d{1,2}(?:[\s,、.。·]+\d{1,2})*)\s*(?:各(?:号|数)?|每号|=|×|[xX*])\s*(\d+(?:\.\d+)?)\s*[元米块]?$/);
+    if (nums) {
+      const targets=nums[1].split(/[\s,、.。·]+/).map(n=>pad(Number(n)));
+      if (new Set(targets).size!==targets.length || targets.some(n=>+n<1 || +n>49)) return null;
+      add(raw,"特码",targets,nums[2]);
+      if (lines.length>1 && raw.includes("=")) recognized=true;
+      continue;
+    }
+    const z=s.match(/^([鼠牛虎兔龙蛇马羊猴鸡狗猪]+)(各号|各数|每号|每数|平肖各|一肖各)(\d+(?:\.\d+)?)$/);
+    if (!z || new Set(z[1]).size!==z[1].length) return null;
+    const singles=z[2].includes("肖");
+    add(raw,singles?"平肖":"特码",singles?[...z[1]]:[...z[1]].flatMap(paddedNumbersForZodiac),z[3]);
+  }
+  return recognized && rows.length ? {rows,learned} : null;
+}
+
+
 function parseOrders(learningSourceText = null) {
   const context = parseInputContext($("orderInput").value);
   const learningSource = typeof learningSourceText === "string" ? learningSourceText : $("orderInput").value;
   const fallbackRegion = $("defaultRegion").value;
   const type = $("defaultType")?.value || "特码";
-  const regional = regionalInput(context.text, fallbackRegion, type);
+  const structured = structuredInput(context.text, context.region, type, context.customer.id);
+  if (structured) deferredLines = [];
+  const regional = structured ? null : regionalInput(context.text, fallbackRegion, type);
   applyParseContextToControls(regional ? {...context,region:fallbackRegion} : context);
-  parsed = attachSourceItems((regional || parseInputText(context.text, context.region, type))
+  parsed = attachSourceItems((structured?.rows || regional || parseInputText(context.text, context.region, type))
     .flatMap(expandZodiacComboOrder)
     .flatMap(expandMainZodiacSingles)
     .map((order) => applyCustomerDefaults(order, context.customer)));
@@ -1972,7 +2121,17 @@ function parseOrders(learningSourceText = null) {
     reason: learningSettings().enabled ? "no_match" : "learning_disabled",
     normalizedText: normalizeLearningText(learningSource)
   };
-  if (!regional) {
+  if (structured) {
+    const hit = structured.learned;
+    if (hit) {
+      learningAppliedCaseId = hit.id;
+      hit.hitCount = (hit.hitCount || 0) + 1;
+      hit.lastUsedAt = new Date().toISOString();
+      persistLearningCaseUsage(hit);
+    }
+    Object.assign(learningLastDecision, {hit: Boolean(hit), caseId: hit?.id || null,
+      matchType: hit ? "生肖简写" : "分行识别", score: 1, finalSource: hit ? "learning_case" : "分行解析", reason: "applied"});
+  } else if (!regional) {
   parsed = applyMixedEachNumberRule(learningSource, parsed);
   if (!learningAppliedCaseId) parsed = applyEachNumberXRule(learningSource, parsed);
   if (!learningAppliedCaseId) parsed = applyZodiacGroupedLearningRule(learningSource, parsed);
@@ -2006,7 +2165,11 @@ function setOcrStatus(text) {
 }
 
 function learningSettings() {
-  return loadJson(LEARNING_SETTINGS_KEY, { enabled: false });
+  const settings = loadJson(LEARNING_SETTINGS_KEY, {});
+  if (settings.rollout === "20270101") return settings;
+  const enabledSettings = { ...settings, enabled: true, rollout: "20270101" };
+  saveLearningValue(LEARNING_SETTINGS_KEY, enabledSettings);
+  return enabledSettings;
 }
 
 function learningCases() {
@@ -2153,6 +2316,7 @@ function buildLearningTemplate(sourceText, correctedResult) {
   let tokenCursor = 0;
   return {
     templateVersion: 3,
+    shorthand: inferShorthand(sourceText, correctedResult),
     pattern: learningTextPattern(sourceText),
     tokenCount: tokens.length,
     orders: correctedResult.map((order) => {
@@ -2338,14 +2502,18 @@ function additionRuleCandidate(sourceText, changes, caseId) {
 
 function saveLearningCase() {
   if (!learningSnapshot) return false;
+  if (!parsed.length || parsed.some(o=>o.warnings?.length) || deferredLines.length) return false;
   const corrected = learningOrdersValue(parsed);
   const detectedChanges = learningChangedFields(learningSnapshot.originalResult, corrected);
   const changes = detectedChanges.length ? detectedChanges : [{ row: 0, field: "example", change: "confirmed" }];
   const items = localLearningCases();
+  const template = buildLearningTemplate(learningSnapshot.sourceText, corrected);
+  if (template.shorthand) template.shorthand.customerId = currentCustomer().id;
+  const sameScope = item => item.template?.shorthand?.customerId === template.shorthand?.customerId;
   const normalizedText = normalizeLearningText(learningSnapshot.sourceText);
   const pattern = learningTextPattern(learningSnapshot.sourceText);
-  const existing = items.find((item) => item.normalizedText === normalizedText && item.enabled !== false)
-    || items.find((item) => effectiveLearningTemplate(item).pattern === pattern && item.enabled !== false);
+  const existing = items.find((item) => sameScope(item) && item.normalizedText === normalizedText && item.enabled !== false)
+    || items.find((item) => sameScope(item) && effectiveLearningTemplate(item).pattern === pattern && item.enabled !== false);
   const now = new Date().toISOString();
   const entry = {
     id: existing?.id || makeId(),
@@ -2354,14 +2522,14 @@ function saveLearningCase() {
     originalResult: learningSnapshot.originalResult,
     correctedResult: corrected,
     changedFields: changes,
-    template: buildLearningTemplate(learningSnapshot.sourceText, corrected),
+    template,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
     hitCount: existing?.hitCount || 0,
     lastUsedAt: existing?.lastUsedAt || null,
     enabled: true
   };
-  const next = [entry, ...items.filter((item) => item.id !== entry.id && effectiveLearningTemplate(item).pattern !== pattern)];
+  const next = [entry, ...items.filter((item) => item.id !== entry.id && (!sameScope(item) || effectiveLearningTemplate(item).pattern !== pattern))];
   saveLearningValue(LEARNING_CASES_KEY, next.slice(0, 500));
   const rules = localLearningRules();
   const candidate = additionRuleCandidate(entry.sourceText, changes, entry.id);
@@ -2388,13 +2556,14 @@ function rememberCurrentCorrection() {
     return;
   }
   parsed.forEach((_, index) => refreshParsedOrder(index));
-  if (parsed.some((order) => order.warnings?.length)) {
+  if (deferredLines.length || parsed.some((order) => order.warnings?.length)) {
     if (status) status.textContent = "修正结果仍有错误提示，请先修改完整";
     return;
   }
+  const shorthand = inferShorthand(learningSnapshot.sourceText, learningOrdersValue(parsed));
   saveLearningCase();
   if ($("rememberCorrection")) $("rememberCorrection").checked = true;
-  if (status) status.textContent = "已保存本次示范；现在可直接换金额测试，无需先入库";
+  if (status) status.textContent = shorthand ? "已学习" + shorthand.type + "简写，可更换生肖、金额和行数。仅用于当前客户。" : "已保存示范。明确写出玩法的分行单优先按原文识别。";
 }
 
 function applyExactLearningCase(sourceText, baseline) {
@@ -2403,7 +2572,7 @@ function applyExactLearningCase(sourceText, baseline) {
     return baseline;
   }
   const normalizedText = normalizeLearningText(sourceText);
-  const cases = learningCases();
+  const cases = learningCases().filter(c => !c.template?.shorthand);
   const exact = cases.find((entry) => entry.enabled !== false && (entry.normalizedText === normalizedText || normalizeLearningText(entry.sourceText) === normalizedText));
   const patternMatches = cases.filter((entry) => entry.enabled !== false && effectiveLearningTemplate(entry).pattern === learningTextPattern(sourceText));
   const signatures = [...new Set(patternMatches.map(learningTemplateSignature))];
@@ -3052,7 +3221,7 @@ async function recognizeImageOrders(file) {
 }
 
 function renderParsed() {
-  $("parseStatus").textContent = deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条 · 合计 ${money(batchSum(parsed))}` : "等待输入";
+  $("parseStatus").textContent = parsed.some(o=>!o.amount && /[=＝]\s*[Il|ＯOo]/.test(o.raw)) ? "金额含易混字符，请手动填写金额" : deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条 · 合计 ${money(batchSum(parsed))}` : "等待输入";
   $("parsedRows").innerHTML = parsed.map((o, index) => `
     <tr>
       <td>
@@ -3063,6 +3232,9 @@ function renderParsed() {
       </td>
       <td><span class="parsed-type-label">${htmlEscape(o.type)}</span></td>
       <td class="targets-cell">
+        <div class="play-edit-line"><select class="parsed-edit play-choice" aria-label="第${index+1}行玩法" data-index="${index}" data-field="type">
+          ${[...new Set([o.type,...visiblePlayTypes])].map(t=>`<option value="${htmlEscape(t)}">${htmlEscape(t)}</option>`).join("")}
+        </select><button type="button" class="remove-preview" data-index="${index}" aria-label="移除第${index+1}行">移除</button></div>
         <textarea class="parsed-edit parsed-targets" data-index="${index}" data-field="targets" rows="2">${htmlEscape(o.targets.join(" "))}</textarea>
       </td>
       <td><input class="parsed-edit parsed-number" data-index="${index}" data-field="amount" type="number" min="0" step="0.01" value="${money(o.amount)}" /></td>
@@ -3071,6 +3243,13 @@ function renderParsed() {
       <td class="${o.warnings.length ? "warn" : "ok"}">${o.warnings.join("，") || o.hint || "可入库"}</td>
     </tr>
   `).join("");
+  $("parsedRows").querySelectorAll(".remove-preview").forEach(button => {
+    button.onclick = () => {
+      parsed.splice(Number(button.dataset.index), 1);
+      renderParsed();
+      renderDeferred();
+    };
+  });
   $("parsedRows").querySelectorAll(".parsed-edit").forEach((input) => input.addEventListener("change", updateParsedFromEdit));
 }
 
@@ -3116,9 +3295,17 @@ function updateParsedFromEdit(event) {
   const field = input.dataset.field;
   const order = parsed[index];
   if (!order) return;
-  if (field === "targets") order.targets = normalizeManualTargets(input.value);
+  if (field === "targets") {
+    const compact = compactLine(input.value);
+    order.targets = zodiacComboSize(order.type) && /^[鼠牛虎兔龙蛇马羊猴鸡狗猪]+$/.test(compact)
+      ? [...compact] : normalizeManualTargets(input.value);
+  }
   else if (field === "amount" || field === "odds") order[field] = Number(input.value || 0);
   else order[field] = input.value;
+  if (field === "type" && zodiacComboSize(order.type)) {
+    const parts = shorthandParts(order.raw || "");
+    if (parts && parts.targets.length === zodiacComboSize(order.type)) order.targets = parts.targets;
+  }
   if (field === "targets" || field === "type") {
     order.packageTotal = false;
   }
@@ -3235,7 +3422,7 @@ function saveParsed() {
   parsed.forEach((_, index) => refreshParsedOrder(index));
   const mixed = new Set(parsed.map(o=>o.region)).size > 1;
   const batchGroup = mixed ? makeId() : null;
-  if ((mixed || parsed.some(o=>o.regionalInput)) && (deferredLines.length || parsed.some(o=>o.warnings.length || o.amount<=0))) return alert("请补齐金额、检查号码及未识别行，整单尚未入库。");
+  if ((mixed || parsed.some(o=>o.regionalInput) || learningLastDecision.matchType === "分行识别") && (deferredLines.length || parsed.some(o=>o.warnings.length || o.amount<=0))) return alert("请补齐金额、检查号码及未识别行，整单尚未入库。");
   const valid = parsed.filter((o) => !o.warnings.length);
   if (!valid.length) {
     alert("没有可入库的注单，请先检查解析提示。");
@@ -4325,6 +4512,7 @@ window.FortuneApp = {
 };
 
 function bindControls() {
+  bindMainZodiac();
   if (reportCopySnapshot) setTimeout(() => alert("上一批上报内容尚未确认发送，请确认后点击“确认已发送”"), 0);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) reportReminderArmed = true;
@@ -4386,7 +4574,7 @@ function renderLearningEntryStatus() {
   const toggle = $("rememberCorrection");
   if (!status) return;
   const enabled = Boolean(learningSettings().enabled);
-  status.textContent = learningAppliedCaseId
+  status.textContent = learningLastDecision.matchType === "分行识别" ? "已按分行格式识别，请核对玩法和金额" : learningLastDecision.matchType === "生肖简写" ? "已套用连肖简写示范，生肖和金额取自本次输入" : learningAppliedCaseId
     ? "已参考本地人工纠错案例"
     : enabled ? "学习功能已开启" : "学习功能已关闭（原解析器模式）";
   const trace = $("learningTrace");
@@ -4435,7 +4623,7 @@ function closeLearningLibrary() {
 
 function toggleLearningEnabled() {
   const enabled = Boolean($("learningMasterSwitch")?.checked);
-  saveLearningValue(LEARNING_SETTINGS_KEY, { enabled, updatedAt: new Date().toISOString() });
+  saveLearningValue(LEARNING_SETTINGS_KEY, { ...learningSettings(), enabled, updatedAt: new Date().toISOString() });
   if (!enabled) learningAppliedCaseId = null;
   renderLearningLibrary();
   if (enabled) syncRemoteLearningPackage();
@@ -4593,7 +4781,7 @@ async function syncRemoteLearningPackage() {
     const installed = installRemoteLearningPackage(await response.json());
     $("learningRemoteStatus").textContent = `同步成功：${installed.version}`;
     renderLearningLibrary();
-    parseOrders();
+    if (!parsed.length && !$("orderInput").value.trim()) parseOrders();
   } catch (error) {
     $("learningRemoteStatus").textContent = `${error.message || "同步失败"}；继续使用本机已有规则`;
   }
