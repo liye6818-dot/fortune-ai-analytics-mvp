@@ -1219,7 +1219,7 @@ function normalizeTargetsForType(type, value) {
 
 function validateParsedOrder(order) {
   const warnings = [];
-  if (order.regionalInput && order.type === "特码" && invalidRegionalNumbers(order)) warnings.push("号码须为01至49且不能重复");
+  if (order.type === "特码" && (order.regionalInput || order.targets?.every(t=>/^\d+$/.test(t))) && invalidRegionalNumbers(order)) warnings.push("号码须为01至49且不能重复");
   if (!Number(order.amount)) warnings.push("缺少金额");
   if (!order.targets?.length) warnings.push("缺少内容");
   const comboSize = zodiacComboSize(order.type);
@@ -2027,15 +2027,87 @@ function inferShorthand(text, result) {
   return { type, marker: first.marker };
 }
 
+function sourceZodiacs(raw) {
+  return String(raw || "").normalize("NFKC").replace(/龍/g,"龙").replace(/馬/g,"马")
+    .replace(/雞/g,"鸡").replace(/豬/g,"猪").match(/[鼠牛虎兔龙蛇马羊猴鸡狗猪]/g) || [];
+}
+
+// Audit the original input after all parser and learning passes, before manual edits.
+function missingInput(text, rows) {
+  const numbers = new Map(), animals = new Map();
+  const inc = (map,key) => map.set(key,(map.get(key)||0)+1);
+  for (const row of rows) {
+    for (const target of row.targets || []) {
+      if (/^\d+$/.test(target)) inc(numbers,Number(target));
+      else if (zodiacOrder.includes(target)) inc(animals,target);
+    }
+  }
+  const missing = [];
+  for (const line of formatLines(text)) {
+    const content = line.replace(/^(香港?|澳门?|特码)\s*/,"");
+    const body = content.replace(/(?:各(?:号|数)?|每号|=|每组)\s*\d+(?:\.\d+)?\s*[斤元米块]?$/,"");
+    const animalsInLine = sourceZodiacs(body);
+    for (const z of animalsInLine) {
+      if (animals.get(z)>0) animals.set(z,animals.get(z)-1);
+      else if (numbersForZodiac(z).every(n=>numbers.get(n)>0)) {
+        for (const n of numbersForZodiac(z)) numbers.set(n,numbers.get(n)-1);
+      } else missing.push(z);
+    }
+    // Unmarked lists can end in an amount. Reserve that token only if a row uses it.
+    if (body === content && /^\d{1,2}(?:[^\d\p{L}]+\d{1,2}){1,}([斤元米块])?$/u.test(content)) {
+      const tokens = content.match(/\d+/g);
+      if (rows.some(r=>Number(r.amount)===Number(tokens.at(-1)))) tokens.pop();
+      tokens.forEach(check);
+    } else if (body !== content && !/[头尾连中拖肖波加]/.test(body)) {
+      const list = body.match(/\d+/g) || [];
+      for (const token of list) {
+        if (token.length>2 && /^\d{4,}$/.test(token) && token.length%2===0) {
+          for (const pair of token.match(/../g)) check(pair);
+        } else check(token);
+      }
+    }
+  }
+  function check(token) {
+    const n=Number(token);
+    if (numbers.get(n)>0) numbers.set(n,numbers.get(n)-1);
+    else missing.push(token);
+  }
+  return missing;
+}
+
+
 function structuredInput(text, region, defaultType, customerId) {
-  if (region === "港澳" || defaultType !== "特码") return null;
-  const lines = formatLines(text);
+  if (region === "港澳" || (defaultType !== "特码" && !zodiacComboSize(defaultType))) return null;
+  const lines = formatLines(text).flatMap(line => {
+    const match = line.match(/^(.*?)([二2]连肖?(?:各|每组|=|:)?\d+(?:\.\d+)?[元斤米块]?)?$/);
+    if (!match) return [line];
+    const groups = match[1].trim().split(/[\s,、]+/);
+    if (groups.length<2 || !groups.every(g=>/^[鼠牛虎兔龙蛇马羊猴鸡狗猪]{2}$/.test(compactLine(g)))) return [line];
+    return match[2] ? [...groups,match[2]] : groups;
+  });
   if (!lines.length) return null;
   const rows = [];
   let active = "", learned = null, recognized = false;
   const add = (raw,type,targets,amount) => rows.push(makeOrder({raw,region,type,targets,amount}));
-  const atoms = lines.map(compactLine);
+  const atoms = lines.map(line => compactLine(line).replace(/([鼠牛虎兔龙蛇马羊猴鸡狗猪])[*×~+]+(?=[鼠牛虎兔龙蛇马羊猴鸡狗猪])/g,"$1")
+    .replace(/^([二三四五])连(?=各|每组|=|:|\d|$)/,"$1连肖").replace(/斤$/,""));
+  const barePairs = atoms.every(a=>/^[鼠牛虎兔龙蛇马羊猴鸡狗猪]{2}$/.test(a));
+  if (barePairs && (lines.length>1 || defaultType === "二连肖" || /[.。、·•/]/.test(text))) {
+    atoms.forEach((a,i)=>add(lines[i],"二连肖",[...a],0));
+    return {rows,learned};
+  }
+  if (defaultType !== "特码" && !atoms.some(a=>a.includes("连肖"))) {
+    const parts = lines.map(shorthandParts);
+    if (!parts.every(p=>p && p.targets.length === zodiacComboSize(defaultType))) return null;
+    parts.forEach((p,i)=>add(lines[i],defaultType,p.targets,p.amount));
+    return {rows,learned};
+  }
   const shorthand = lines.map(shorthandParts);
+  if (lines.length>1 && shorthand.every((p,i)=>p && p.marker==="bare" && p.targets.length===2 &&
+      /[.。、·•/]/.test(lines[i]))) {
+    shorthand.forEach((p,i)=>add(lines[i],"二连肖",p.targets,p.amount));
+    return {rows,learned};
+  }
   if (learningSettings().enabled && shorthand.every(Boolean)) {
     const matches = learningCases().filter(c => c.enabled !== false && c.template?.shorthand &&
       c.template.shorthand.customerId === customerId &&
@@ -2073,6 +2145,13 @@ function structuredInput(text, region, defaultType, customerId) {
     const uncertain = raw.match(/^(\d{1,2})\s*=\s*([Il|ＯOo][0-9]*)$/);
     if (uncertain && +uncertain[1] >= 1 && +uncertain[1] <= 49) {
       add(raw,"特码",[pad(+uncertain[1])],0);
+      recognized=true;
+      continue;
+    }
+    const each = raw.match(/^(\d{1,2}(?:[\s,、.。·*×xX\/•-]+\d{1,2})*)\s*(?:各(?:号|数)?|每号)\s*(\d+(?:\.\d+)?)\s*[斤元米块]?$/);
+    if (each) {
+      const targets=each[1].match(/\d+/g).map(n=>pad(Number(n)));
+      add(raw,"特码",targets,each[2]);
       recognized=true;
       continue;
     }
@@ -2140,6 +2219,8 @@ function parseOrders(learningSourceText = null) {
   }
   parsed = attachSourceItems(parsed, Boolean(learningAppliedCaseId));
   if (regional) parsed.forEach(o=>{o.regionalInput=true;o.warnings=validateParsedOrder(o)});
+  const missing = missingInput(context.text, parsed);
+  if (missing.length) deferredLines.push("未核对到 " + missing.join("、") + "，请修改原文后重新解析");
   renderParsed();
   renderDeferred();
   renderLearningEntryStatus();
@@ -3222,6 +3303,10 @@ async function recognizeImageOrders(file) {
 
 function renderParsed() {
   $("parseStatus").textContent = parsed.some(o=>!o.amount && /[=＝]\s*[Il|ＯOo]/.test(o.raw)) ? "金额含易混字符，请手动填写金额" : deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条 · 合计 ${money(batchSum(parsed))}` : "等待输入";
+  const invalid = parsed.filter(o=>o.warnings?.length);
+  if (deferredLines.length) $("parseStatus").textContent = "请核对原文：" + deferredLines.join("；");
+  else if (invalid.length && !parsed.some(o=>!o.amount && /[=＝]\s*[Il|ＯOo]/.test(o.raw)))
+    $("parseStatus").textContent = invalid.length+" 条待核对："+[...new Set(invalid.flatMap(o=>o.warnings))].join("、");
   $("parsedRows").innerHTML = parsed.map((o, index) => `
     <tr>
       <td>
@@ -3310,8 +3395,16 @@ function updateParsedFromEdit(event) {
   else if (field === "amount" || field === "odds") order[field] = Number(input.value || 0);
   else order[field] = input.value;
   if (field === "type" && zodiacComboSize(order.type)) {
-    const parts = shorthandParts(order.raw || "");
-    if (parts && parts.targets.length === zodiacComboSize(order.type)) order.targets = parts.targets;
+    const original = sourceZodiacs(order.sourceItemText || order.raw);
+    const manual = order.targets.flatMap(sourceZodiacs);
+    if (manual.length && order.targets.every(t=>sourceZodiacs(t).length)) order.targets = manual;
+    else if (original.length) order.targets = original;
+    else {
+      const ns = order.targets.map(Number);
+      const zs = [...new Set(ns.filter(n=>n>=1 && n<=49).map(n=>numberMeta(n).zodiac))];
+      const full = zs.flatMap(numbersForZodiac);
+      if (full.length === ns.length && full.every(n=>ns.includes(n))) order.targets = zs;
+    }
   }
   if (field === "targets" || field === "type") {
     order.packageTotal = false;
@@ -3429,7 +3522,7 @@ function saveParsed() {
   parsed.forEach((_, index) => refreshParsedOrder(index));
   const mixed = new Set(parsed.map(o=>o.region)).size > 1;
   const batchGroup = mixed ? makeId() : null;
-  if ((mixed || parsed.some(o=>o.regionalInput) || learningLastDecision.matchType === "分行识别") && (deferredLines.length || parsed.some(o=>o.warnings.length || o.amount<=0))) return alert("请补齐金额、检查号码及未识别行，整单尚未入库。");
+  if (deferredLines.length || parsed.some(o=>o.warnings.length || o.amount<=0)) return alert("请补齐金额、检查号码及未识别行，整单尚未入库。");
   const valid = parsed.filter((o) => !o.warnings.length);
   if (!valid.length) {
     alert("没有可入库的注单，请先检查解析提示。");
