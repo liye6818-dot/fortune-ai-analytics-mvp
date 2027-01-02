@@ -270,6 +270,7 @@ let offlineUntil=0, activeCode="", checking=false;
 function rememberDeadline(key, validated, expires) {
   activeCode=key;
   offlineUntil=Math.min(+validated+7*86400000,expires ? +expires : Infinity);
+  if ($("offlineLimit")) $("offlineLimit").textContent="V29 · 离线可用至 "+new Date(offlineUntil).toLocaleString("zh-CN",{hour12:false});
 }
 async function recheckLicense(){
   if (!activeCode || checking) return;
@@ -2245,7 +2246,7 @@ function parseOrders(learningSourceText = null) {
   const learningSource = typeof learningSourceText === "string" ? learningSourceText : $("orderInput").value;
   const fallbackRegion = $("defaultRegion").value;
   const type = $("defaultType")?.value || "特码";
-  context.text = normalizeOrderAliases(context.text);
+  context.text = normalizeOrderAliases(context.text).replace(/[（(]\s*(?:共|合计|总计)\s*[:：]?\s*[0-9０-９]+(?:[.．][0-9０-９]+)?\s*(?:元|斤|米|块)?\s*[）)]\s*$/, "").trimEnd();
   const split = splitRegionOrders(context,type,fallbackRegion);
   const structured = split || structuredInput(context.text, context.region, type, context.customer.id)
     || mixedPairInput(context, type);
