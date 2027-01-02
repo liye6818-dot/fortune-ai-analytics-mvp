@@ -167,6 +167,7 @@ function deviceCode() {
 
 async function validateStandaloneKey(key) {
   const response = await fetch(apiUrl("/api/auth/standalone-key"), {
+    signal: AbortSignal.timeout?.(9000),
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -176,7 +177,10 @@ async function validateStandaloneKey(key) {
     })
   });
   const body = await response.json().catch(() => ({}));
+  if (response.ok && (body.ok !== true || !body.item || (body.item.expiresAt && !(Date.parse(body.item.expiresAt)>Date.now()))))
+    throw Error("invalid-response");
   if (!response.ok) {
+    if (![401,403].includes(response.status) || !["invalid_standalone_key","standalone_key_disabled","standalone_key_expired","standalone_key_bound_to_other_device"].includes(body.error)) throw Error("unavailable");
     if (body.error === "standalone_key_bound_to_other_device") {
       return { ok: false, message: "访问码状态异常，请联系管理员处理。" };
     }
@@ -229,6 +233,7 @@ function clearAccessCache() {
 }
 
 function lockFromServer() {
+  activeCode="";
   accessSession = null;
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   heartbeatTimer = null;
@@ -249,7 +254,7 @@ async function sendHeartbeat() {
     body: JSON.stringify({ deviceInfo: navigator.userAgent })
   }).catch(() => null);
   if (!response) return;
-  if (!response.ok) lockFromServer();
+  if ([401,403].includes(response.status) && accessSession?.token) lockFromServer();
 }
 
 function startHeartbeat(session) {
@@ -261,7 +266,28 @@ function startHeartbeat(session) {
   heartbeatTimer = setInterval(sendHeartbeat, 30000);
 }
 
+let offlineUntil=0, activeCode="", checking=false;
+function rememberDeadline(key, validated, expires) {
+  activeCode=key;
+  offlineUntil=Math.min(+validated+7*86400000,expires ? +expires : Infinity);
+}
+async function recheckLicense(){
+  if (!activeCode || checking) return;
+  const key=activeCode;
+  if (Date.now()>=offlineUntil) return lockFromServer();
+  if (!navigator.onLine) return;
+  checking=true;
+  try {
+    const result=await validateAccessCode(key);
+    if (key!==activeCode) return;
+    if (result.ok) unlockApp(key,result.expires,result.session);
+    else lockFromServer();
+  } catch {
+    if (activeCode===key) $("lastSaved").textContent="离线使用至 "+new Date(offlineUntil).toLocaleString();
+  } finally { checking=false; }
+}
 function unlockApp(key, expires, session = null) {
+  rememberDeadline(key,Date.now(),expires);
   safeStorageSet(LICENSE_SESSION_KEY, JSON.stringify({
     key: normalizeAccessCode(key),
     expiresAt: expires ? new Date(expires).toISOString() : null,
@@ -297,6 +323,11 @@ function initLicenseGate() {
     if ($("lastSaved")) $("lastSaved").textContent = "本地测试免访问码";
     return;
   }
+  window.addEventListener("online", recheckLicense);
+  setInterval(recheckLicense, 900000);
+  const checkExpiry=()=>{if(activeCode && Date.now()>=offlineUntil) lockFromServer()};
+  setInterval(checkExpiry,1000);
+  document.addEventListener("visibilitychange",checkExpiry);
   const remember = $("rememberLicense");
   if (remember) {
     remember.checked = true;
@@ -311,7 +342,7 @@ function initLicenseGate() {
   const expiresAt = cached?.expiresAt ? new Date(cached.expiresAt) : null;
   const validatedAt = cached?.validatedAt ? new Date(cached.validatedAt) : null;
   const sevenDays = 7 * 24 * 60 * 60 * 1000;
-  const cacheValid = cached?.key && (!expiresAt || expiresAt > new Date()) && validatedAt && Date.now() - validatedAt.getTime() <= sevenDays;
+  const cacheValid = cached?.key && (!expiresAt || expiresAt > new Date()) && validatedAt && +validatedAt<=Date.now() && Date.now() - validatedAt.getTime() <= sevenDays;
   if (!cacheValid) {
     clearAccessCache();
     setAppLocked(true);
@@ -319,12 +350,8 @@ function initLicenseGate() {
   }
   setAppLocked(false);
   $("lastSaved").textContent = expiresAt ? `授权到期 ${expiresAt.toLocaleDateString()}` : "离线授权有效";
-  if (navigator.onLine) {
-    validateAccessCode(cached.key).then((result) => {
-      if (result?.ok) unlockApp(cached.key, result.expires, result.session);
-      else lockFromServer();
-    }).catch(() => {});
-  }
+  rememberDeadline(cached.key,validatedAt,expiresAt);
+  recheckLicense();
 }
 
 function pad(n) {
@@ -2033,49 +2060,6 @@ function sourceZodiacs(raw) {
 }
 
 // Audit the original input after all parser and learning passes, before manual edits.
-function missingInput(text, rows) {
-  const numbers = new Map(), animals = new Map();
-  const inc = (map,key) => map.set(key,(map.get(key)||0)+1);
-  for (const row of rows) {
-    for (const target of row.targets || []) {
-      if (/^\d+$/.test(target)) inc(numbers,Number(target));
-      else if (zodiacOrder.includes(target)) inc(animals,target);
-    }
-  }
-  const missing = [];
-  for (const line of formatLines(text)) {
-    const content = line.replace(/^(香港?|澳门?|特码)\s*/,"");
-    const body = content.replace(/(?:各(?:号|数)?|每号|=|每组)\s*\d+(?:\.\d+)?\s*[斤元米块]?$/,"");
-    const animalsInLine = sourceZodiacs(body);
-    for (const z of animalsInLine) {
-      if (animals.get(z)>0) animals.set(z,animals.get(z)-1);
-      else if (numbersForZodiac(z).every(n=>numbers.get(n)>0)) {
-        for (const n of numbersForZodiac(z)) numbers.set(n,numbers.get(n)-1);
-      } else missing.push(z);
-    }
-    // Unmarked lists can end in an amount. Reserve that token only if a row uses it.
-    if (body === content && /^\d{1,2}(?:[^\d\p{L}]+\d{1,2}){1,}([斤元米块])?$/u.test(content)) {
-      const tokens = content.match(/\d+/g);
-      if (rows.some(r=>Number(r.amount)===Number(tokens.at(-1)))) tokens.pop();
-      tokens.forEach(check);
-    } else if (body !== content && !/[头尾连中拖肖波加]/.test(body)) {
-      const list = body.match(/\d+/g) || [];
-      for (const token of list) {
-        if (token.length>2 && /^\d{4,}$/.test(token) && token.length%2===0) {
-          for (const pair of token.match(/../g)) check(pair);
-        } else check(token);
-      }
-    }
-  }
-  function check(token) {
-    const n=Number(token);
-    if (numbers.get(n)>0) numbers.set(n,numbers.get(n)-1);
-    else missing.push(token);
-  }
-  return missing;
-}
-
-
 function structuredInput(text, region, defaultType, customerId) {
   if (region === "港澳" || (defaultType !== "特码" && !zodiacComboSize(defaultType))) return null;
   const lines = formatLines(text).flatMap(line => {
@@ -2225,17 +2209,49 @@ function mixedPairInput(context, type) {
 }
 
 
+function splitRegionOrders(context,type,fallback) {
+  const text=context.text.normalize("NFKC").replace(/香港/g,"港").replace(/澳[门門]/g,"澳").replace(bothRegions,"双区");
+  if (!/港|澳/.test(text) || (!text.includes("港") || !text.includes("澳")) && fallback!=="港澳") return null;
+  const blocks=[];
+  let current=fallback, marked=false;
+  for(const line of text.split(/[\n;!]+/).map(x=>x.trim()).filter(Boolean)){
+    if(!/^(港|澳|双区)/.test(line) && /港|澳|双区/.test(line)) return null;
+    for(const part of line.split(/(?=港|澳|双区)/)){
+      const m=part.match(/^(港|澳|双区)\s*[:,、]?\s*/);
+      if(m){current=({港:"香港",澳:"澳门",双区:"港澳"})[m[1]];marked=true}
+      const body=part.slice(m?.[0].length||0).replace(/[,、\s]+$/,"");
+      if(!body) continue;
+      if(blocks.at(-1)?.region!==current) blocks.push({region:current,lines:[]});
+      blocks.at(-1).lines.push(body);
+    }
+  }
+  if(!marked || !blocks.length) return null;
+  const rows=[],pending=[];
+  for(const block of blocks){
+    const body=block.lines.join("\n");
+    for(const region of block.region==="港澳"?["澳门","香港"]:[block.region]){
+      deferredLines=[];
+      const result=structuredInput(body,region,type,context.customer.id)||mixedPairInput({...context,text:body,region},type);
+      const items=result?.rows||regionalInput(body,region,type)||parseInputText(body,region,type);
+      rows.push(...items);
+      pending.push(...(result?.pending||deferredLines));
+      if(!items.length) pending.push(body);
+    }
+  }
+  return {rows,pending:[...new Set(pending)]};
+}
 function parseOrders(learningSourceText = null) {
   const context = parseInputContext($("orderInput").value);
   const learningSource = typeof learningSourceText === "string" ? learningSourceText : $("orderInput").value;
   const fallbackRegion = $("defaultRegion").value;
   const type = $("defaultType")?.value || "特码";
   context.text = normalizeOrderAliases(context.text);
-  const structured = structuredInput(context.text, context.region, type, context.customer.id)
+  const split = splitRegionOrders(context,type,fallbackRegion);
+  const structured = split || structuredInput(context.text, context.region, type, context.customer.id)
     || mixedPairInput(context, type);
   if (structured) deferredLines = structured.pending || [];
   const regional = structured ? null : regionalInput(context.text, fallbackRegion, type);
-  applyParseContextToControls(regional ? {...context,region:fallbackRegion} : context);
+  applyParseContextToControls(regional || split ? {...context,region:fallbackRegion} : context);
   parsed = attachSourceItems((structured?.rows || regional || parseInputText(context.text, context.region, type))
     .flatMap(expandZodiacComboOrder)
     .flatMap(expandMainZodiacSingles)
@@ -2273,9 +2289,7 @@ function parseOrders(learningSourceText = null) {
   if (!learningAppliedCaseId && learningLastDecision.caseId !== "builtin-each-number-x-v1") parsed = applyConfirmedAdditionRules(learningSource, parsed);
   }
   parsed = attachSourceItems(parsed, Boolean(learningAppliedCaseId));
-  if (regional) parsed.forEach(o=>{o.regionalInput=true;o.warnings=validateParsedOrder(o)});
-  const missing = missingInput(context.text, parsed);
-  if (missing.length) deferredLines.push("未核对到 " + missing.join("、") + "，请修改原文后重新解析");
+  if (regional || split) parsed.forEach(o=>{o.regionalInput=true;o.warnings=validateParsedOrder(o)});
   renderParsed();
   renderDeferred();
   renderLearningEntryStatus();
@@ -3359,7 +3373,7 @@ async function recognizeImageOrders(file) {
 function renderParsed() {
   $("parseStatus").textContent = parsed.some(o=>!o.amount && /[=＝]\s*[Il|ＯOo]/.test(o.raw)) ? "金额含易混字符，请手动填写金额" : deferredLines.length && parsed.some(o=>o.regionalInput) ? "未识别：" + deferredLines.join("；") : new Set(parsed.map(o=>o.region)).size > 1 ? "1 单 · " + batchSummary(parsed) : parsed.length ? `已解析 ${parsed.length} 条 · 合计 ${money(batchSum(parsed))}` : "等待输入";
   const invalid = parsed.filter(o=>o.warnings?.length);
-  if (deferredLines.length) $("parseStatus").textContent = "请核对原文：" + deferredLines.join("；");
+  if (deferredLines.length) $("parseStatus").textContent = "未识别：" + deferredLines.join("；");
   else if (invalid.length && !parsed.some(o=>!o.amount && /[=＝]\s*[Il|ＯOo]/.test(o.raw)))
     $("parseStatus").textContent = invalid.length+" 条待核对："+[...new Set(invalid.flatMap(o=>o.warnings))].join("、");
   $("parsedRows").innerHTML = parsed.map((o, index) => `
@@ -3593,7 +3607,7 @@ function saveParsed() {
   const remembered = remember && saveLearningCase();
   const customer = currentCustomer();
   const savedAt = new Date().toISOString();
-  orders = [...valid.map((o) => ({
+  const nextOrders = [...valid.map((o) => ({
     ...o,
     customerId: customer.id,
     customerName: customer.name,
@@ -3603,6 +3617,9 @@ function saveParsed() {
     ...(mixed ? {batchGroup,sourceBatchId:batchGroup,batchOriginal:$("orderInput").value} : {}),
     sourceSavedAt: savedAt
   })), ...orders];
+  try { localStorage.setItem(ORDER_STORAGE_KEY,JSON.stringify(nextOrders)); }
+  catch { return alert("本机存储不可用或已满，未入库，输入已保留。请先导出备份。"); }
+  orders=nextOrders;
   parsed = [];
   deferredLines = [];
   $("orderInput").value = "";
@@ -3656,7 +3673,7 @@ async function fetchJsonWithFallback(url) {
   let lastError;
   for (const apiUrl of urls) {
     try {
-      const response = await fetch(apiUrl, { cache: "no-store" });
+      const response = await fetch(apiUrl, { cache: "no-store", signal: AbortSignal.timeout?.(5000) });
       if (!response.ok) throw new Error("draw-api-failed");
       const text = await response.text();
       return JSON.parse(text.replace(/^\s*[\w$]+\((.*)\)\s*;?\s*$/s, "$1"));
@@ -3667,11 +3684,29 @@ async function fetchJsonWithFallback(url) {
   throw lastError || new Error("draw-api-failed");
 }
 
+async function readDraw(region){
+  const urls=[drawApiForRegion(region)];
+  if(region==="香港") urls.push("https://raw.githubusercontent.com/liye6818-dot/fortune-ai-analytics-mvp/hk-feed/latest.json","https://api3.marksix6.net/lottery_api.php?type=hk");
+  for(const url of urls){
+    try{
+      const payload=extractDrawPayload(await fetchJsonWithFallback(url));
+      if(region!=="香港") return payload;
+      const date=String(payload.openTime).slice(0,10);
+      const age=Date.now()-Date.parse(date+"T00:00:00+08:00");
+      const nums=String(payload.openCode).split(",").map(Number);
+      if(!/^20\d{5}$/.test(payload.expect)||String(payload.expect).slice(0,4)!==date.slice(0,4)||
+         !(age>=0 && age<=8*86400000)||nums.length!==7||new Set(nums).size!==7||
+         !nums.every(n=>Number.isInteger(n)&&n>=1&&n<=49)) continue;
+      return {...payload,openTime:date,source:payload.source||"Marksix6"};
+    }catch{}
+  }
+  throw Error("draw-unavailable");
+}
 async function fetchLatestDraw() {
   const region = $("drawRegion").value || "澳门";
   $("drawSummary").textContent = `正在拉取${region}开奖...`;
   try {
-    const payload = extractDrawPayload(await fetchJsonWithFallback(drawApiForRegion(region)));
+    const payload = await readDraw(region);
     const period = payload.issueCode || payload.expect || payload.issue || payload.period || payload.openExpect || payload.qihao || payload.term || payload.no || payload.number || "";
     const nums = extractDrawNumbers(payload.openCode || payload.open_code || payload.code || payload.numbers || payload.result || payload.opencode || payload.openNumber || payload.open_number);
     if (nums.length !== 7) throw new Error("draw-data-invalid");
@@ -3688,6 +3723,7 @@ async function fetchLatestDraw() {
     $("drawSummary").textContent = `已拉取${region}${period ? ` ${period}` : ""}：${nums.map(pad).join(" ")}，特码 ${special.label} ${special.zodiac} ${special.color}`;
     if (region === "香港") $("drawSummary").textContent += " ｜ 开奖日期 " + payload.openTime + " · " + payload.source;
   } catch {
+    if ($("drawRegion").value !== region) return;
     $("drawSummary").textContent = `${region}开奖接口读取失败，请稍后再试或手动输入开奖号码`;
   }
 }

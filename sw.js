@@ -1,6 +1,6 @@
-const CACHE_NAME = "fortune-current-pwa-20270101-v27-pairs";
+const CACHE_NAME = "fortune-current-pwa-20270103-v28-local";
 const APP_SHELL = [
-  "./", "./index.html", "./styles.css?v=20270101_learning2", "./config.js?v=20261229_hk2", "./app.js?v=20270101_fix27", "./pwa.js",
+  "./", "./index.html", "./styles.css?v=20270101_learning2", "./config.js?v=20261229_hk2", "./app.js?v=20270103_fix28", "./pwa.js",
   "./manifest.json", "./offline.html", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/maskable-512.png"
 ];
@@ -22,7 +22,9 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.includes("/api/")) return;
   if (event.request.mode === "navigate") {
     event.respondWith(fetch(event.request).then((response) => {
-      caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", response.clone()));
+      if (!response.ok) throw Error("offline");
+      const copy=response.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy));
       return response;
     }).catch(() => caches.match("./index.html").then((response) => response || caches.match("./offline.html"))));
     return;

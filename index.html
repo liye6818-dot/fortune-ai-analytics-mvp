@@ -200,12 +200,12 @@
           <button type="button" data-mobile-panel="risk">风险</button>
           <button type="button" data-mobile-panel="settlement">结算</button>
         </nav>
-        <textarea id="orderInput" spellcheck="false" placeholder="示例：澳门 特码 06 08 各数 50&#10;港 特肖 鼠牛 各肖 20&#10;澳门 平尾 5尾 9尾 各 100"></textarea>
+        <textarea id="orderInput" spellcheck="false" placeholder="分区录入示例：香港 01 02 各10&#10;澳门 06 08 各20&#10;同号同额：港澳 01 02 各10"></textarea>
         <div class="toolbar">
           <select id="defaultRegion">
             <option value="澳门">默认澳门</option>
             <option value="香港">香港（仅本单）</option>
-            <option value="港澳">港澳双录（仅本单）</option>
+            <option value="港澳">港澳双录（可分区）</option>
           </select>
           <select id="defaultType" aria-label="默认玩法"></select>
           <select id="entryCustomer"></select>
@@ -422,7 +422,7 @@
     </main>
 
     <script src="./config.js?v=20261229_hk2"></script>
-    <script src="./app.js?v=20270101_fix27"></script>
+    <script src="./app.js?v=20270103_fix28"></script>
     <script src="./pwa.js?v=20260901_hao_parser_5"></script>
   </body>
 </html>
